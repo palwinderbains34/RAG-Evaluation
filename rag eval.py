@@ -238,7 +238,7 @@ def main():
         f"Dataset '{DATASET_ALIAS}' is ready "
         f"with {len(dataset.goldens)} goldens."
     )
-
+ 
    
     for golden in dataset.goldens:
         try:
