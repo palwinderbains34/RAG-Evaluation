@@ -4,7 +4,7 @@ import re
 import asyncio
 from getpass import getpass
 from typing import List, Dict
-
+from deepeval.evaluate import AsyncConfig
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -24,7 +24,7 @@ from deepeval import evaluate
 
 
 load_dotenv()
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 DATASET_ALIAS = os.getenv("DEEPEVAL_DATASET_ALIAS", "test-doc-chat")
 
 KNOWLEDGE_BASE = [
@@ -49,47 +49,61 @@ KNOWLEDGE_BASE = [
 
 def get_client():
     return OpenAI(
-        api_key=os.environ["DEEPSEEK_API_KEY"],
-        base_url="https://api.deepseek.com",
+        api_key=os.environ["GROQ_API_KEY"],
+        base_url="https://api.groq.com/openai/v1",
     )
 
 
 
-class DeepSeekJudge(DeepEvalBaseLLM):
+class GroqJudge(DeepEvalBaseLLM):
+
     def __init__(self):
-        super().__init__(DEEPSEEK_MODEL)
+        super().__init__(GROQ_MODEL)
 
     def load_model(self):
         return get_client()
 
     def generate(self, prompt: str, schema=None):
         kwargs = {}
+
         if schema is not None:
             prompt += (
                 "\nReturn only a JSON object matching this JSON schema:\n"
                 + str(schema.model_json_schema())
             )
-            kwargs["response_format"] = {"type": "json_object"}
+
+            kwargs["response_format"] = {
+                "type": "json_object"
+            }
 
         response = self.load_model().chat.completions.create(
-            model=DEEPSEEK_MODEL,
-            messages=[{"role": "user", "content": prompt}],
-            extra_body={"thinking": {"type": "disabled"}},
+            model=GROQ_MODEL,
+            messages=[
+                {"role": "user", "content": prompt}
+            ],
+            reasoning_effort="low",
             **kwargs,
         )
+
         answer = response.choices[0].message.content
+
         if not answer or not answer.strip():
-            raise RuntimeError("DeepSeek returned an empty judge response.")
+            raise RuntimeError(
+                "Groq returned an empty judge response."
+            )
+
         if schema is not None:
             return schema.model_validate_json(answer)
+
         return answer
 
     async def a_generate(self, prompt: str, schema=None):
-        return await asyncio.to_thread(self.generate, prompt, schema)
+        return await asyncio.to_thread(
+            self.generate, prompt, schema
+        )
 
     def get_model_name(self):
-        return DEEPSEEK_MODEL
-
+        return GROQ_MODEL
 
 
 def retrieve_context(question: str, k: int = 5) -> List[str]:
@@ -105,10 +119,11 @@ def retrieve_context(question: str, k: int = 5) -> List[str]:
 
 
 def query_rag(question: str, k: int = 5) -> Dict[str, object]:
+
     context = retrieve_context(question, k=k)
 
     response = get_client().chat.completions.create(
-        model=DEEPSEEK_MODEL,
+        model=GROQ_MODEL,
         messages=[
             {
                 "role": "system",
@@ -126,12 +141,16 @@ def query_rag(question: str, k: int = 5) -> Dict[str, object]:
                 ),
             },
         ],
-        extra_body={"thinking": {"type": "disabled"}},
+        reasoning_effort="low",
     )
 
     answer = response.choices[0].message.content
+
     if not answer or not answer.strip():
-        raise RuntimeError("DeepSeek returned an empty answer.")
+        raise RuntimeError(
+            "Groq returned an empty answer."
+        )
+
     return {"answer": answer, "context": context}
 
 
@@ -205,12 +224,10 @@ def main():
     if os.getenv("ENV", "local").lower() != "production":
         load_dotenv()
 
-    if not os.getenv("DEEPSEEK_API_KEY"):
-        os.environ["DEEPSEEK_API_KEY"] = getpass(
-            "Enter DeepSeek API key: "
-        ).strip()
-    if not os.environ["DEEPSEEK_API_KEY"]:
-        raise RuntimeError("A DeepSeek API key is required.")
+    if not os.getenv("GROQ_API_KEY"):
+        raise RuntimeError(
+           "Set GROQ_API_KEY in your .env file."
+    )
 
   
     print(f"Ingestion complete. {len(KNOWLEDGE_BASE)} passages ready.")
@@ -243,7 +260,7 @@ def main():
             print(f"Failed to build test case for: {golden.input}\nError: {e}")
             raise
 
-    judge = DeepSeekJudge()
+    judge = GroqJudge()
     metrics = [
         AnswerRelevancyMetric(model=judge),
         FaithfulnessMetric(model=judge),
@@ -253,7 +270,11 @@ def main():
         HallucinationMetric(model=judge),
     ]
 
-    evaluate(test_cases=dataset.test_cases, metrics=metrics)
+    evaluate(
+    test_cases=dataset.test_cases,
+    metrics=metrics,
+    async_config=AsyncConfig(run_async=False),
+)
 
 
 if __name__ == "__main__":
